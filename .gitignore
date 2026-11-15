@@ -1,0 +1,49 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+env/
+.mypy_cache/
+.pytest_cache/
+
+# ---------- 视觉模型与素材（体积大，不进仓库）----------
+*.onnx
+*.engine
+*.pt
+*.pth
+*.weights
+*.mp4
+*.avi
+*.mov
+models/
+output/
+
+# ---------- 编辑器 / 系统 ----------
+.vscode/*
+!.vscode/settings.json
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+
+# ---------- 编译产物（以后加 C / Keil 代码用得上）----------
+build/
+Objects/
+Listings/
+*.o
+*.obj
+*.axf
+*.hex
+*.bin
+*.map
+*.uvguix.*
+*.uvoptx
+*.log
+
+# ---------- 临时与敏感 ----------
+*.key
+*.pem
+config_local.*
+tmp/
