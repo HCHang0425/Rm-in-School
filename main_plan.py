@@ -73,7 +73,7 @@ arrived = False
 miss = 0
 total = 0
 success = 0
-still_t0 = 0
+still_t0 = None
 still_ms = 0
 dmin, dmax, dsum, dcount = 99999.0, 0.0, 0.0, 0
 
@@ -108,14 +108,23 @@ uart = UART(UART.UART1, 115200)
 # 主控真正执行只需要 status + v + w；
 # yaw / dist / vm 供显示、日志和故障排查，可以不解析但不能改长度。
 # ================================================================
+def clamp16(val):
+    iv = int(val)
+    if iv > 32767:
+        return 32767
+    if iv < -32768:
+        return -32768
+    return iv
+
+
 def send(status, v, w, vm, yaw, dist):
     head = struct.pack(">BB", 0xAA, 0x55)                   # 2 字节帧头
     # body 共 7 字节：status(1) + v(2) + w(2) + vm(2)
-    # int() 不能省：struct 的 'h' 只接受整数，传 float 会直接抛异常
+    # clamp16 转为整数并防异常帧跳变导致 int16 溢出崩溃
     # w 乘 10 是为了保留 1 位小数（0.1°/s 分辨率）
-    body = struct.pack(">Bhhh", status, int(v), int(w * 10), int(vm))
+    body = struct.pack(">Bhhh", status, clamp16(v), clamp16(w * 10), clamp16(vm))
     # yaw 乘 100 保留 2 位小数；dist 本身就是整数 mm
-    tail = struct.pack(">hh", int(yaw * 100), int(dist))
+    tail = struct.pack(">hh", clamp16(yaw * 100), clamp16(dist))
     buf = head + body + tail                                # 2 + 7 + 4 = 13 字节
     uart.write(buf + bytes([sum(buf) & 0xFF]))              # 追加校验 = 14 字节
 
@@ -270,9 +279,10 @@ while (not BENCH_TEST) or time.ticks_diff(time.ticks_ms(), start) < 20000:
             #   cos(alpha)：目标越偏侧面速度越低，避免"斜着冲过去"
             #   −K_D·v_app：当前逼近越快，指令越保守，这就是防过冲的 D 项
             v_cmd = K_V * rho * math.cos(math.radians(alc)) - K_D * v_app
-            # 角速度 = 角度增益 × 方位角 − 角速度阻尼
-            #   −K_DW·yaw_rate：抑制"近目标时来回摆头"（纯 P 控制会持续振荡）
-            w_cmd = K_W * alc - K_DW * yaw_rate
+            # 角速度 = 角度增益 × 方位角 + 角速度阻尼
+            #   +K_DW·yaw_rate：目标在右侧(alc>0)向右转接近时 yaw 减小(yaw_rate<0)，
+            #   加号才能起到阻尼作用，抑制"近目标时来回摆头"
+            w_cmd = K_W * alc + K_DW * yaw_rate
             if abs(alpha) > A_STOP:
                 # 履带不要原地转：两边反向滑移，阻力最大、定位最不准。
                 # 改成给最小前进速度 + 大角速度，走一段弧线绕过去。
@@ -286,6 +296,8 @@ while (not BENCH_TEST) or time.ticks_diff(time.ticks_ms(), start) < 20000:
         # ---- 硬保护：离墙太近，优先级高于上面的规划 ----
         # 停在这么近的位置也会掉出外区（0 分），不如主动退回来
         if dist_f < GUARD_MM:
+            arrived = False
+            status = 1
             v_cmd = -80.0
             w_cmd = 0.0
 
@@ -293,11 +305,11 @@ while (not BENCH_TEST) or time.ticks_diff(time.ticks_ms(), start) < 20000:
         # 屏幕显示 still:x.xs，队长看到 2.0 就可以向裁判喊"停车完毕"。
         # 用实测速度判，而不是用"指令为 0"——车可能还在惯性滑行。
         if abs(v_app) < V_STILL and abs(yaw_rate) < W_STILL:
-            if still_t0 == 0:
+            if still_t0 is None:
                 still_t0 = t
             still_ms = time.ticks_diff(t, still_t0)
         else:
-            still_t0 = 0
+            still_t0 = None
             still_ms = 0
 
         if BENCH_TEST and total % 5 == 0:
@@ -308,8 +320,11 @@ while (not BENCH_TEST) or time.ticks_diff(time.ticks_ms(), start) < 20000:
         # ---- 本帧没有检测到标签 ----
         miss += 1
         v_cmd, w_cmd = 0.0, 0.0        # 没有数据时绝不发动作指令，让主控自己停
-        status = 3 if seen else 0      # 3=曾看到后丢失（朝最后方向找） 0=从没见过
-        still_t0 = 0
+        if arrived:
+            status = 2                 # 已到位后短暂丢帧仍报 2，防止主控重新启动破坏停车位置
+        else:
+            status = 3 if seen else 0  # 3=曾看到后丢失（朝最后方向找） 0=从没见过
+        still_t0 = None
         still_ms = 0
         if miss >= 5:                  # 连续 5 帧丢失才算真丢，避免偶发单帧失败就重置
             ready = False              # 重新捕获时首帧直接对齐，不从旧值慢慢爬
